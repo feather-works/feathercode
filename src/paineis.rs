@@ -21,9 +21,9 @@ pub struct Achado {
     pub texto: String,
 }
 
-/// Todos os arquivos da pasta (sem as pastas ignoradas), na ordem da árvore.
+/// Todos os arquivos da pasta (sem as pastas ignoradas): os de cada pasta em ordem, depois as pastas dela.
 pub fn arquivos(raiz: &Path) -> Vec<PathBuf> {
-    // shortcut: teto fixo para pasta gigante; ler em segundo plano se um projeto real passar disso.
+    // shortcut: teto fixo para pasta gigante; índice em disco se um projeto real passar disso.
     const MAX_ARQUIVOS: usize = 50_000;
     let mut v = Vec::new();
     let mut pilha = vec![raiz.to_path_buf()];
@@ -31,22 +31,30 @@ pub fn arquivos(raiz: &Path) -> Vec<PathBuf> {
         let Ok(itens) = std::fs::read_dir(&pasta) else {
             continue;
         };
-        let mut itens: Vec<_> = itens.flatten().map(|e| e.path()).collect();
-        itens.sort();
-        for p in itens.into_iter().rev() {
-            let nome = p
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            if arvore::ignorada(&nome) {
-                continue;
-            }
-            if p.is_dir() {
-                pilha.push(p);
+        let mut itens: Vec<_> = itens
+            .flatten()
+            .filter(|e| !arvore::ignorada(&e.file_name().to_string_lossy()))
+            .map(|e| {
+                // O tipo já vem com a listagem: só o atalho (symlink) pede outra ida ao disco.
+                let e_pasta = match e.file_type() {
+                    Ok(t) if !t.is_symlink() => t.is_dir(),
+                    _ => e.path().is_dir(),
+                };
+                (e.file_name(), e_pasta)
+            })
+            .collect();
+        itens.sort_unstable();
+        let desta = pilha.len();
+        for (nome, e_pasta) in itens {
+            if e_pasta {
+                pilha.push(pasta.join(nome));
             } else if v.len() < MAX_ARQUIVOS {
-                v.push(p);
+                v.push(pasta.join(nome));
+            } else {
+                return v;
             }
         }
+        pilha[desta..].reverse();
     }
     v
 }

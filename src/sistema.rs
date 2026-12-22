@@ -30,8 +30,9 @@ pub fn comando_std(programa: impl AsRef<OsStr>) -> std::process::Command {
     c
 }
 
-/// Abre `url` no programa padrão do sistema.
-pub fn abrir_link(url: &str) -> std::io::Result<()> {
+/// Abre `url` (`https:`, `mailto:` ou arquivo) no programa padrão do sistema, como um argumento só, sem shell.
+/// Fora do Windows devolve o abridor, que diz pelo código de saída se achou um programa ([`abriu`]).
+pub fn abrir_link(url: &str) -> std::io::Result<Option<std::process::Child>> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -41,10 +42,16 @@ pub fn abrir_link(url: &str) -> std::io::Result<()> {
         // SAFETY: textos terminados em zero que vivem até o fim da chamada.
         let r = unsafe { ShellExecuteW(std::ptr::null_mut(), verbo.as_ptr(), alvo.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
         // Acima de 32 é sucesso (a documentação do ShellExecute).
-        return if r as isize > 32 { Ok(()) } else { Err(std::io::Error::other(format!("ShellExecute devolveu {}", r as isize))) };
+        return if r as isize > 32 { Ok(None) } else { Err(std::io::Error::other(format!("ShellExecute devolveu {}", r as isize))) };
     }
     #[cfg(target_os = "macos")]
-    return std::process::Command::new("open").arg(url).spawn().map(drop);
+    return std::process::Command::new("open").arg(url).spawn().map(Some);
     #[cfg(all(unix, not(target_os = "macos")))]
-    return std::process::Command::new("xdg-open").arg(url).spawn().map(drop);
+    return std::process::Command::new("xdg-open").arg(url).spawn().map(Some);
+}
+
+/// Espera o abridor. No xdg-open, 3 é "sem programa para isso" e 4 é "não abriu"; outro número pode ser do próprio
+/// navegador ao fechar.
+pub fn abriu(mut abridor: std::process::Child) -> bool {
+    abridor.wait().is_ok_and(|s| !matches!(s.code(), Some(3 | 4)))
 }

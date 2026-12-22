@@ -50,6 +50,8 @@ pub struct Config {
     pub diff_em_linha: bool,
     /// Pontos nos espaços e setas nos tabs do editor.
     pub mostrar_invisiveis: bool,
+    /// Quantas vezes o app abriu na página inicial (`feather_ui::opiniao::ao_abrir`).
+    pub aberturas: u32,
 }
 
 fn caminho() -> Option<PathBuf> {
@@ -103,6 +105,7 @@ impl Config {
             salvar_sozinho: v["salvar_sozinho"].as_bool().unwrap_or(false),
             diff_em_linha: v["diff_em_linha"].as_bool().unwrap_or(false),
             mostrar_invisiveis: v["mostrar_invisiveis"].as_bool().unwrap_or(false),
+            aberturas: v["aberturas"].as_u64().unwrap_or(0) as u32,
         }
     }
 
@@ -137,6 +140,7 @@ impl Config {
             "salvar_sozinho": self.salvar_sozinho,
             "diff_em_linha": self.diff_em_linha,
             "mostrar_invisiveis": self.mostrar_invisiveis,
+            "aberturas": self.aberturas,
         });
         // Preferência perdida não é dado do usuário: falha ao gravar só é ignorada.
         let _ = std::fs::create_dir_all(c.parent().expect("config tem pasta"));

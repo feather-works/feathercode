@@ -19,6 +19,7 @@ use agente::{Item, Resposta, Sinal};
 use feather_ui::cromo;
 use feather_ui::icones::icone_traco;
 use feather_ui::marca::{self, Produto};
+use feather_ui::opiniao;
 use feather_ui::tema::{
     self, COR_AZUL_ACENTO, COR_AZUL_FUNDO, COR_BORDA, COR_BORDA_SUAVE, COR_CROMO, COR_CROMO_2,
     COR_ERRO, COR_FUNDO_JANELA, COR_HOVER, COR_PAINEL, COR_PAINEL_FAIXA, COR_TEXTO,
@@ -515,6 +516,10 @@ enum Msg {
     IrInicio,
     Ini(inicio::Ini),
     Link(String),
+    /// O abridor do sistema terminou: o endereço, se nada abriu.
+    LinkAberto(Option<String>),
+    AbrirOpiniao,
+    Opiniao(opiniao::Msg),
     Arrastar,
     Minimizar,
     Maximizar,
@@ -550,6 +555,10 @@ enum Msg {
     Escape,
     TemaCodigo(usize),
     Filtro(String),
+    /// A lista de arquivos dessa pasta, lida em segundo plano para o "Procurar arquivo".
+    Arquivos(PathBuf, Vec<PathBuf>),
+    /// Enter no "Procurar arquivo": abre o primeiro da lista.
+    AbrirPrimeiro,
     ProcurarArquivo,
     Recuar(bool),
     Comentar,
@@ -726,6 +735,9 @@ struct Code {
     filtro: String,
     /// Lida na primeira letra do filtro; vazia de novo quando a pasta muda.
     todos_arquivos: Vec<PathBuf>,
+    lendo_arquivos: bool,
+    /// O "Enviar opinião" aberto. Só leva o que a pessoa escreve nele: nada do projeto entra aqui.
+    opiniao: Option<opiniao::Opiniao>,
     /// Código de exemplo das configurações, pintado com o tema de cores escolhido.
     amostra: Content,
     /// Largura escolhida no arraste para o painel ao lado do trilho; `None` = a padrão de cada painel.
@@ -798,6 +810,10 @@ impl pelicano::App for Code {
         else {
             return None;
         };
+        // Com a opinião aberta, nenhum atalho mexe no que está atrás (o 1 responderia o agente).
+        if self.opiniao.is_some() {
+            return matches!(key, Key::Named(NamedKey::Escape)).then_some(Msg::Escape);
+        }
         let ctrl = m.control_key() || m.super_key();
         let shift = m.shift_key();
         match key {
@@ -891,6 +907,8 @@ impl Code {
             configuracoes: None,
             filtro: String::new(),
             todos_arquivos: Vec::new(),
+            lendo_arquivos: false,
+            opiniao: None,
             amostra: Content::with_text(preferencias::AMOSTRA),
             largura_lado: None,
             largura_agente: LARGURA_AGENTE,
@@ -913,6 +931,15 @@ impl Code {
             vendo_problemas: false,
         };
         let mut code = code;
+        // A pergunta espera a vez: só na página inicial, depois das boas-vindas. Se a conta não ficou gravada
+        // (pasta sem permissão, modo de captura), não pergunta: perguntaria de novo a cada abertura.
+        if code.inicio && code.config.boas_vindas && !cfg!(test) {
+            let perguntar = opiniao::ao_abrir(&mut code.config.aberturas);
+            code.config.gravar();
+            if perguntar && config::Config::ler().aberturas == code.config.aberturas {
+                code.opiniao = Some(nova_opiniao());
+            }
+        }
         if !code.inicio {
             if let Err(e) = code.terminais.novo(&code.arvore.raiz.clone(), None) {
                 code.aviso = e;
@@ -1199,6 +1226,7 @@ impl Code {
         self.achados = None;
         self.filtro.clear();
         self.todos_arquivos.clear();
+        self.lendo_arquivos = false;
         self.git = None;
         self.problemas.clear();
         self.vendo_problemas = false;
@@ -1288,12 +1316,35 @@ impl Code {
         self.ativa = self.ativa.min(self.abas.len().saturating_sub(1));
     }
 
+    fn ler_arquivos(&mut self) -> Task<Msg> {
+        self.lendo_arquivos = true;
+        let raiz = self.arvore.raiz.clone();
+        Task::perform(
+            async move {
+                let r = raiz.clone();
+                let v = tokio::task::spawn_blocking(move || paineis::arquivos(&r)).await.unwrap_or_default();
+                (raiz, v)
+            },
+            |(raiz, v)| Msg::Arquivos(raiz, v),
+        )
+    }
+
+    /// Os arquivos de todas as pastas cujo nome contém o texto do "Procurar arquivo".
+    fn filtrados(&self) -> impl Iterator<Item = &PathBuf> {
+        let termo = self.filtro.trim().to_lowercase();
+        self.todos_arquivos.iter().filter(move |p| {
+            !termo.is_empty()
+                && p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&termo))
+        })
+    }
+
     fn focar_editor(&self) -> Task<Msg> {
         Task::focus(("editor", self.foco))
     }
 
     /// Exclui de vez (não há lixeira por aqui) e fecha as abas que estavam lá dentro.
-    fn excluir(&mut self, p: &Path) {
+    fn excluir(&mut self, p: &Path) -> Task<Msg> {
         let r = if p.is_dir() {
             std::fs::remove_dir_all(p)
         } else {
@@ -1306,10 +1357,11 @@ impl Code {
                         self.remover_aba(i);
                     }
                 }
-                let _ = self.update(Msg::AtualizarArvore);
+                return self.update(Msg::AtualizarArvore);
             }
             Err(e) => self.aviso = format!("Não deu para excluir {}: {e}", self.relativo(p).display()),
         }
+        Task::none()
     }
 
     /// Cria ou renomeia pelo diálogo de nome; devolve o arquivo novo, para abrir.
@@ -1370,6 +1422,8 @@ impl Code {
                 | Msg::Term(_, _)
                 | Msg::Git(_)
                 | Msg::Achados(_)
+                | Msg::Arquivos(..)
+                | Msg::LinkAberto(_)
                 | Msg::Diff(_)
                 | Msg::ArquivosCommit(_)
                 | Msg::TituloCommit(..)
@@ -1415,7 +1469,7 @@ impl Code {
                         self.lembrar_abas();
                         return Task::window(WindowCmd::Close);
                     }
-                    Confirmar::Excluir(p) => self.excluir(&p),
+                    Confirmar::Excluir(p) => return self.excluir(&p),
                 }
             }
             Msg::Excluir(p) => self.confirmar = Some(Confirmar::Excluir(p)),
@@ -1442,10 +1496,9 @@ impl Code {
                 match self.aplicar_nome(&acao, nome.trim()) {
                     Ok(abrir) => {
                         self.pedir_nome = None;
-                        let _ = self.update(Msg::AtualizarArvore);
-                        if let Some(p) = abrir {
-                            return self.update(Msg::AbrirArquivo(p));
-                        }
+                        let ler = self.update(Msg::AtualizarArvore);
+                        let abrir = abrir.map_or(Task::none(), |p| self.update(Msg::AbrirArquivo(p)));
+                        return Task::batch([ler, abrir]);
                     }
                     Err(e) => self.aviso = e,
                 }
@@ -1712,6 +1765,8 @@ impl Code {
                 } else if self.confirmar.is_some() || self.pedir_nome.is_some() {
                     self.confirmar = None;
                     self.pedir_nome = None;
+                } else if self.opiniao.is_some() {
+                    self.opiniao = None;
                 } else if self.barra.is_some() {
                     return self.update(Msg::FecharBarra);
                 } else {
@@ -1719,10 +1774,24 @@ impl Code {
                 }
             }
             Msg::Filtro(f) => {
-                if self.todos_arquivos.is_empty() && !f.trim().is_empty() {
-                    self.todos_arquivos = paineis::arquivos(&self.arvore.raiz);
-                }
                 self.filtro = f;
+                if self.todos_arquivos.is_empty() && !self.lendo_arquivos && !self.filtro.trim().is_empty() {
+                    return self.ler_arquivos();
+                }
+            }
+            Msg::Arquivos(raiz, arquivos) => {
+                // De outra pasta (a pessoa trocou durante a leitura) não vale.
+                if raiz == self.arvore.raiz {
+                    self.lendo_arquivos = false;
+                    self.todos_arquivos = arquivos;
+                }
+            }
+            Msg::AbrirPrimeiro => {
+                let primeiro = self.filtrados().next().cloned();
+                if let Some(p) = primeiro {
+                    let abrir = self.update(Msg::AbrirArquivo(p));
+                    return Task::batch([abrir, self.focar_editor()]);
+                }
             }
             Msg::ProcurarArquivo => {
                 self.lado = Some(Lado::Explorador);
@@ -2034,11 +2103,10 @@ impl Code {
             Msg::NovoArquivoEscolhido(None) => {}
             Msg::AtualizarArvore => {
                 self.arvore.recarregar();
-                self.todos_arquivos = if self.filtro.trim().is_empty() {
-                    Vec::new()
-                } else {
-                    paineis::arquivos(&self.arvore.raiz)
-                };
+                if !self.filtro.trim().is_empty() {
+                    return self.ler_arquivos();
+                }
+                self.todos_arquivos.clear();
             }
             Msg::RecolherArvore => {
                 self.arvore.recolher();
@@ -2409,8 +2477,42 @@ impl Code {
                 return self.update(Msg::IrPara(self.arvore.raiz.join(caminho), linha.saturating_sub(1)));
             }
             Msg::Link(url) => {
-                if let Err(e) = sistema::abrir_link(&url) {
-                    self.aviso = format!("Não deu para abrir o link: {e}");
+                let abridor = match sistema::abrir_link(&url) {
+                    Ok(Some(a)) => a,
+                    Ok(None) => return Task::none(),
+                    Err(_) => return self.update(Msg::LinkAberto(Some(url))),
+                };
+                return Task::perform(
+                    async move {
+                        let abriu = tokio::task::spawn_blocking(move || sistema::abriu(abridor)).await;
+                        (!abriu.unwrap_or(true)).then_some(url)
+                    },
+                    Msg::LinkAberto,
+                );
+            }
+            Msg::LinkAberto(None) => {}
+            Msg::LinkAberto(Some(url)) => {
+                self.aviso = if url.starts_with("mailto:") {
+                    format!("Nenhum programa de e-mail abriu. Use Copiar texto e mande para {}.", opiniao::CONTATO)
+                } else {
+                    "Não deu para abrir o link: nenhum programa respondeu.".into()
+                };
+            }
+            Msg::AbrirOpiniao => {
+                self.opiniao.get_or_insert_with(nova_opiniao);
+            }
+            Msg::Opiniao(m) => {
+                let Some(o) = &mut self.opiniao else {
+                    return Task::none();
+                };
+                match o.atualizar(m) {
+                    opiniao::Acao::Nada => {}
+                    opiniao::Acao::Fechar => self.opiniao = None,
+                    opiniao::Acao::Abrir(url) => return self.update(Msg::Link(url)),
+                    opiniao::Acao::Copiar(texto) => {
+                        self.aviso = "Texto copiado.".into();
+                        return Task::write_clipboard(texto);
+                    }
                 }
             }
             // A foto sai do mesmo desenho da janela, sem passar pela tela.
@@ -2604,6 +2706,14 @@ impl Code {
                 .primario(botao, Some(Msg::NomeOk))
                 .sobre(base);
         }
+        if let Some(o) = &self.opiniao {
+            return o
+                .dialogo(Msg::Opiniao)
+                .topo(cromo::BARRA_ALTURA + 60.0)
+                .altura_janela(self.tamanho.height)
+                .largura_janela(self.tamanho.width)
+                .sobre(base);
+        }
         base
     }
 
@@ -2733,6 +2843,7 @@ impl Code {
         let filtro = text_input("Procurar arquivo", self.filtro.as_str())
             .id("filtro")
             .on_input(Msg::Filtro)
+            .on_submit(Msg::AbrirPrimeiro)
             .size(12)
             .padding([5, 8])
             .style(campo(COR_PAINEL()));
@@ -2740,12 +2851,8 @@ impl Code {
         let lista: Element<Msg> = if self.filtro.trim().is_empty() {
             column(linhas).width(Length::FILL).into()
         } else {
-            let termo = self.filtro.trim().to_lowercase();
-            let achados = self.todos_arquivos.iter().filter(|p| {
-                p.file_name()
-                    .is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&termo))
-            });
-            let itens: Vec<Element<Msg>> = achados
+            let itens: Vec<Element<Msg>> = self
+                .filtrados()
                 .take(300)
                 .map(|p| {
                     let rel = self.relativo(p);
@@ -2772,7 +2879,7 @@ impl Code {
                 .collect();
             if itens.is_empty() {
                 container(
-                    text("Nenhum arquivo com esse nome.")
+                    text(if self.lendo_arquivos { "Procurando…" } else { "Nenhum arquivo com esse nome." })
                         .size(12)
                         .color(COR_TEXTO_MUTED()),
                 )
@@ -4567,6 +4674,10 @@ fn rotulo_de_quem<'a>(quem: String, eu: bool) -> Element<'a, Msg> {
     .into()
 }
 
+fn nova_opiniao() -> opiniao::Opiniao {
+    opiniao::Opiniao::nova("FeatherCode", env!("CARGO_PKG_VERSION"), "feathercode")
+}
+
 /// Campo de texto com borda que acende no foco, sobre o fundo `cor`.
 fn campo(cor: Color) -> impl Fn(&Theme, Status) -> Style {
     move |_, s| {
@@ -4779,5 +4890,53 @@ mod testes {
             "Sonnet 4.5"
         );
         assert_eq!(super::nome_modelo(""), "");
+    }
+
+    #[test]
+    fn opiniao_nao_leva_nada_do_projeto_e_esc_fecha() {
+        use super::*;
+        let (mut code, _) = Code::novo(config::Config::ler());
+        code.arvore.raiz = "/casa/projeto-secreto".into();
+        code.abas.push(Aba::nova("/casa/projeto-secreto/senha.rs".into(), "let senha = 1;"));
+        let _ = code.update(Msg::AbrirOpiniao);
+        let mut o = code.opiniao.take().unwrap();
+        for m in [opiniao::Msg::Email, opiniao::Msg::GitHub, opiniao::Msg::Copiar] {
+            let (opiniao::Acao::Abrir(t) | opiniao::Acao::Copiar(t)) = o.atualizar(m) else { panic!() };
+            assert!(t.contains("FeatherCode") && !t.contains("secreto") && !t.contains("senha"), "{t}");
+        }
+        code.opiniao = Some(o);
+        let tecla = |k| Event::Key { key: k, text: None, modifiers: pelicano::Modifiers::empty(), pressed: true };
+        let no_app = |code: &Code, k| pelicano::App::on_unhandled_event(code, WindowId::MAIN, &tecla(k));
+        // Atrás do diálogo, o 1 não responde o pedido de permissão do agente.
+        assert!(no_app(&code, Key::Character("1".into())).is_none());
+        let esc = no_app(&code, Key::Named(NamedKey::Escape)).unwrap();
+        let _ = code.update(esc);
+        assert!(code.opiniao.is_none());
+        let _ = code.update(Msg::LinkAberto(Some("mailto:x".into())));
+        assert!(code.aviso.contains(opiniao::CONTATO));
+    }
+
+    #[test]
+    fn enter_no_procurar_abre_o_primeiro_e_lista_de_outra_pasta_nao_entra() {
+        use super::*;
+        let pasta = std::env::temp_dir().join(format!("feathercode-procurar-{}", std::process::id()));
+        std::fs::create_dir_all(pasta.join("a")).unwrap();
+        for n in ["zeta.rs", "a/beta.rs", "a/zeta.rs"] {
+            std::fs::write(pasta.join(n), "").unwrap();
+        }
+        let (mut code, _) = Code::novo(config::Config::ler());
+        code.arvore.raiz = pasta.clone();
+        let _ = code.update(Msg::Filtro("ZETA".into()));
+        assert!(code.lendo_arquivos);
+        let _ = code.update(Msg::Arquivos("/outra".into(), vec!["/outra/zeta.rs".into()]));
+        assert!(code.lendo_arquivos && code.todos_arquivos.is_empty());
+        // Antes de a lista chegar, o Enter não abre nada.
+        let _ = code.update(Msg::AbrirPrimeiro);
+        assert!(code.abas.is_empty());
+        let _ = code.update(Msg::Arquivos(pasta.clone(), paineis::arquivos(&pasta)));
+        assert_eq!(code.filtrados().collect::<Vec<_>>(), [&pasta.join("zeta.rs"), &pasta.join("a/zeta.rs")]);
+        let _ = code.update(Msg::AbrirPrimeiro);
+        assert_eq!(code.abas[0].caminho, pasta.join("zeta.rs"));
+        std::fs::remove_dir_all(pasta).unwrap();
     }
 }

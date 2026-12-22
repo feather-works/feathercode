@@ -159,7 +159,7 @@ impl Code {
                     ("Abrir arquivo", "Ctrl+Shift+O"),
                     ("Salvar", "Ctrl+S"),
                     ("Salvar tudo", "Ctrl+Shift+S"),
-                    ("Procurar arquivo", "Ctrl+P"),
+                    ("Procurar arquivo (Enter abre o primeiro)", "Ctrl+P"),
                     ("Explorador", "Ctrl+Shift+E"),
                     ("Buscar nos arquivos", "Ctrl+Shift+F"),
                     ("Git", "Ctrl+Shift+G"),
@@ -184,6 +184,10 @@ impl Code {
                 text(format!("Versão {}", env!("CARGO_PKG_VERSION"))).size(14),
                 text("Editor de código da suíte FeatherWorks.").size(13),
                 text("Licença GPL-3.0-only")
+                    .size(12)
+                    .color(COR_TEXTO_MUTED()),
+                row![feather_ui::dialogo::botao_secundario("Enviar opinião…", Some(Msg::AbrirOpiniao))],
+                text("Conte o que ajuda e o que atrapalha: abre um rascunho de e-mail ou do GitHub, e só sai o que você enviar por lá. Nada do seu projeto vai junto.")
                     .size(12)
                     .color(COR_TEXTO_MUTED()),
             ]

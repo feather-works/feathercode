@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-FeatherCode is a code editor for the FeatherWorks suite, written in Rust with `pelicano`, the suite's own UI library (from crates.io, 0.1.34; `feather-ui` v0.3.16 uses the same crates.io pelicano, so the old `[patch]` in `Cargo.toml` is gone). Version 0.0.8 (12/11/2026) only brings pelicano 0.1.34: on a graphics card with no usable Vulkan/OpenGL (Intel HD 4000) the window is drawn by the CPU instead of the app closing. Release: `pacote/gerar.sh` → `.deb`, `.tar.gz`, `.exe`, `SHA256SUMS`; the tag is created by `gh release create`. Claude Code runs in a side panel. Code, comments, UI text and commit messages are all in Portuguese (pt-BR). Keep it that way.
+FeatherCode is a code editor for the FeatherWorks suite, written in Rust with `pelicano`, the suite's own UI library (from crates.io, 0.1.34; `feather-ui` v0.3.19 uses the same crates.io pelicano, so the old `[patch]` in `Cargo.toml` is gone). Version 0.0.8 (12/11/2026) only brings pelicano 0.1.34: on a graphics card with no usable Vulkan/OpenGL (Intel HD 4000) the window is drawn by the CPU instead of the app closing. Release: `pacote/gerar.sh` → `.deb`, `.tar.gz`, `.exe`, `SHA256SUMS`; the tag is created by `gh release create`. Claude Code runs in a side panel. Code, comments, UI text and commit messages are all in Portuguese (pt-BR). Keep it that way.
 
 ## Commands
 
@@ -49,6 +49,10 @@ Editor safety, all in `main.rs`:
 - Closing a dirty tab or the window asks first (`Confirmar`, the suite `feather_ui::dialogo::Dialogo`). The window runs with `close_on_request: false`, so the X arrives as `Event::CloseRequested` → `Msg::Fechar`.
 - The active tab's underline is the `Sublinhado` widget, not a `stack`: in a `stack`, a `Length::FILL` layer takes the whole bar, and the first tab hid the other tabs and the Run button.
 - Agent replies go through `ligar_caminhos` when they arrive: `src/x.rs:42` (file must exist) becomes a link `arquivo:src/x.rs:42` that `Msg::Link` opens at the line. "Copiar resposta" strips them (`sem_links`).
+
+Feedback (`feather_ui::opiniao`, `Code::opiniao`): Configurações ▸ Sobre ▸ Enviar opinião, and by itself once, on the 10th start-page opening after the welcome screen (`config.aberturas`; not asked if the count could not be saved). It carries only what the person types there: never file contents, project paths or anything from `Code`. While it is open, `on_unhandled_event` lets only Esc through. Links go out through `sistema::abrir_link` (one argument, no shell); the opener's exit code is awaited off the UI thread and a failure shows in the status bar (`Msg::LinkAberto`).
+
+"Procurar arquivo" (Ctrl+P) lists the folder in the background (`ler_arquivos` → `Msg::Arquivos`, dropped if the folder changed meanwhile); `update(Msg::AtualizarArvore)` returns that task, so never discard it. Enter opens the first match (`filtrados`).
 
 Colors, theme, icons, window chrome and the suite brand come from `feather-ui`, a git dependency pinned by tag in `Cargo.toml`. Reuse its `COR_*` and widgets before you write your own style.
 
