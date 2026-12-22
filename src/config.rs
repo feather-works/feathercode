@@ -58,6 +58,15 @@ fn caminho() -> Option<PathBuf> {
     Some(dirs::config_dir()?.join("feathercode").join("config.json"))
 }
 
+/// O JSON estragado sai da frente como `config.json.ruim`: a próxima gravação não apaga o que havia nele.
+fn ler_json(c: &std::path::Path) -> Option<Value> {
+    let v = serde_json::from_slice(&std::fs::read(c).ok()?).ok();
+    if v.is_none() {
+        let _ = std::fs::rename(c, c.with_extension("json.ruim"));
+    }
+    v
+}
+
 pub fn agora() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -67,8 +76,7 @@ pub fn agora() -> u64 {
 impl Config {
     pub fn ler() -> Self {
         let v: Value = caminho()
-            .and_then(|c| std::fs::read_to_string(c).ok())
-            .and_then(|t| serde_json::from_str(&t).ok())
+            .and_then(|c| ler_json(&c))
             .unwrap_or(Value::Null);
         // Aceita a lista antiga (só caminhos) e a nova ({caminho, quando}).
         let lista = |k: &str| {
@@ -144,7 +152,12 @@ impl Config {
         });
         // Preferência perdida não é dado do usuário: falha ao gravar só é ignorada.
         let _ = std::fs::create_dir_all(c.parent().expect("config tem pasta"));
-        let _ = std::fs::write(c, v.to_string());
+        // Ao lado e troca: gravar por cima deixava o arquivo vazio com o disco cheio, ou lido pela metade por outra janela.
+        // O nome leva o processo: duas janelas gravando juntas não usam o mesmo arquivo ao lado.
+        let ao_lado = c.with_extension(format!("json.{}.tmp", std::process::id()));
+        if std::fs::write(&ao_lado, v.to_string()).and_then(|()| std::fs::rename(&ao_lado, c)).is_err() {
+            let _ = std::fs::remove_file(ao_lado);
+        }
     }
 
     pub fn usar_pasta(&mut self, p: PathBuf) {
@@ -222,5 +235,18 @@ mod testes {
         assert_eq!(ha_quanto(1_000, 1_000 + 90_000), "ontem");
         assert_eq!(ha_quanto(1_000, 1_000 + 3 * 86_400), "há 3 dias");
         assert_eq!(ha_quanto(0, 5), "");
+    }
+
+    #[test]
+    fn json_estragado_fica_guardado_ao_lado() {
+        let pasta = std::env::temp_dir().join(format!("feathercode-config-{}", std::process::id()));
+        std::fs::create_dir_all(&pasta).unwrap();
+        let c = pasta.join("config.json");
+        std::fs::write(&c, "{\"tema\": \"cla").unwrap();
+        assert!(super::ler_json(&c).is_none());
+        assert_eq!(std::fs::read_to_string(pasta.join("config.json.ruim")).unwrap(), "{\"tema\": \"cla");
+        std::fs::write(&c, "{\"aberturas\": 3}").unwrap();
+        assert_eq!(super::ler_json(&c).unwrap()["aberturas"], 3);
+        std::fs::remove_dir_all(pasta).unwrap();
     }
 }

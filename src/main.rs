@@ -1316,6 +1316,22 @@ impl Code {
         self.ativa = self.ativa.min(self.abas.len().saturating_sub(1));
     }
 
+    /// Entrega o endereço ou o arquivo ao programa padrão do sistema; a falha volta em `Msg::LinkAberto`.
+    fn chamar_sistema(&mut self, url: String) -> Task<Msg> {
+        let abridor = match sistema::abrir_link(&url) {
+            Ok(Some(a)) => a,
+            Ok(None) => return Task::none(),
+            Err(_) => return self.update(Msg::LinkAberto(Some(url))),
+        };
+        Task::perform(
+            async move {
+                let abriu = tokio::task::spawn_blocking(move || sistema::abriu(abridor)).await;
+                (!abriu.unwrap_or(true)).then_some(url)
+            },
+            Msg::LinkAberto,
+        )
+    }
+
     fn ler_arquivos(&mut self) -> Task<Msg> {
         self.lendo_arquivos = true;
         let raiz = self.arvore.raiz.clone();
@@ -1612,7 +1628,7 @@ impl Code {
             Msg::AbrirNoNavegador => {
                 if let Some(aba) = self.aba() {
                     let caminho = aba.caminho.display().to_string();
-                    return self.update(Msg::Link(caminho));
+                    return self.chamar_sistema(caminho);
                 }
             }
             Msg::Checar => {
@@ -2476,19 +2492,13 @@ impl Code {
                 };
                 return self.update(Msg::IrPara(self.arvore.raiz.join(caminho), linha.saturating_sub(1)));
             }
+            // O link vem da resposta do agente ou de um README: caminho e `file:` podem ser um programa, e o sistema o rodaria.
             Msg::Link(url) => {
-                let abridor = match sistema::abrir_link(&url) {
-                    Ok(Some(a)) => a,
-                    Ok(None) => return Task::none(),
-                    Err(_) => return self.update(Msg::LinkAberto(Some(url))),
-                };
-                return Task::perform(
-                    async move {
-                        let abriu = tokio::task::spawn_blocking(move || sistema::abriu(abridor)).await;
-                        (!abriu.unwrap_or(true)).then_some(url)
-                    },
-                    Msg::LinkAberto,
-                );
+                if !link_de_fora(&url) {
+                    self.aviso = format!("Só abro links da internet e de e-mail: {url}");
+                    return Task::none();
+                }
+                return self.chamar_sistema(url);
             }
             Msg::LinkAberto(None) => {}
             Msg::LinkAberto(Some(url)) => {
@@ -4674,6 +4684,11 @@ fn rotulo_de_quem<'a>(quem: String, eu: bool) -> Element<'a, Msg> {
     .into()
 }
 
+fn link_de_fora(url: &str) -> bool {
+    let url = url.to_ascii_lowercase();
+    ["http://", "https://", "mailto:"].iter().any(|e| url.starts_with(e))
+}
+
 fn nova_opiniao() -> opiniao::Opiniao {
     opiniao::Opiniao::nova("FeatherCode", env!("CARGO_PKG_VERSION"), "feathercode")
 }
@@ -4914,6 +4929,12 @@ mod testes {
         assert!(code.opiniao.is_none());
         let _ = code.update(Msg::LinkAberto(Some("mailto:x".into())));
         assert!(code.aviso.contains(opiniao::CONTATO));
+    }
+
+    #[test]
+    fn link_do_agente_nao_roda_programa() {
+        assert!(["https://x.dev/a?b&c", "HTTP://x", "mailto:a@b.c"].iter().all(|u| super::link_de_fora(u)));
+        assert!(["C:\\x\\roda.bat", "file:///tmp/x.desktop", "../x.sh", "javascript:1", "ms-msdt:/id"].iter().all(|u| !super::link_de_fora(u)));
     }
 
     #[test]
