@@ -9,7 +9,7 @@ repository = "https://github.com/feather-works/feathercode"
 publish = false
 
 [dependencies]
-feather-ui = { git = "https://github.com/feather-works/feather-ui.git", tag = "v0.3.19" }
+feather-ui = { git = "https://github.com/feather-works/feather-ui.git", tag = "v0.3.21" }
 pelicano = { version = "0.1.34", features = ["terminal", "highlighter"] }
 # Mesma escolha do FeatherSheet: diálogo nativo pelo portal, sem GTK.
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
