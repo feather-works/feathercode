@@ -1349,11 +1349,11 @@ impl Code {
 
     /// Os arquivos de todas as pastas cujo nome contém o texto do "Procurar arquivo".
     fn filtrados(&self) -> impl Iterator<Item = &PathBuf> {
-        let termo = self.filtro.trim().to_lowercase();
+        let termo = feather_ui::ajuda::normalizar(self.filtro.trim());
         self.todos_arquivos.iter().filter(move |p| {
             !termo.is_empty()
                 && p.file_name()
-                    .is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&termo))
+                    .is_some_and(|n| feather_ui::ajuda::normalizar(&n.to_string_lossy()).contains(&termo))
         })
     }
 
@@ -5049,6 +5049,8 @@ mod testes {
         assert!(code.abas.is_empty());
         let _ = code.update(Msg::Arquivos(pasta.clone(), paineis::arquivos(&pasta)));
         assert_eq!(code.filtrados().collect::<Vec<_>>(), [&pasta.join("zeta.rs"), &pasta.join("a/zeta.rs")]);
+        let _ = code.update(Msg::Filtro("zéta".into()));
+        assert_eq!(code.filtrados().count(), 2, "acento não conta");
         let _ = code.update(Msg::AbrirPrimeiro);
         assert_eq!(code.abas[0].caminho, pasta.join("zeta.rs"));
         std::fs::remove_dir_all(pasta).unwrap();
