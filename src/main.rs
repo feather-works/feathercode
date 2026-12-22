@@ -46,6 +46,8 @@ const LARGURA_ARVORE: f32 = 240.0;
 const LARGURA_AGENTE: f32 = 380.0;
 const ALTURA_ABAS: f32 = 36.0;
 const ALTURA_TERMINAL: f32 = 190.0;
+/// Linha da árvore: texto 13 mais 3 px em cima e embaixo. A lista só monta as visíveis porque a altura é fixa.
+const ALTURA_ARVORE: f32 = 23.0;
 /// Vão entre os cartões dos painéis.
 const VAO: f32 = 6.0;
 const ALTURA_STATUS: f32 = 24.0;
@@ -2793,7 +2795,10 @@ impl Code {
 
     fn arvore_view(&self) -> Element<'_, Msg> {
         let aberto = self.aba().map(|a| a.caminho.as_path());
-        let linhas = self.arvore.linhas().into_iter().map(|l| {
+        let linhas = self.arvore.linhas();
+        let quantas = linhas.len();
+        let linha = move |i: usize| {
+            let l = &linhas[i];
             let nome = l
                 .caminho
                 .file_name()
@@ -2816,9 +2821,9 @@ impl Code {
             let alvo = Alvo::Arvore(l.caminho.clone(), l.pasta);
             let ativo = aberto == Some(l.caminho.as_path());
             let msg = if l.pasta {
-                Msg::Alternar(l.caminho)
+                Msg::Alternar(l.caminho.clone())
             } else {
-                Msg::AbrirArquivo(l.caminho)
+                Msg::AbrirArquivo(l.caminho.clone())
             };
             mouse_area(
                 button(
@@ -2839,7 +2844,7 @@ impl Code {
             )
             .on_right_press_at(move |p| Msg::MenuContexto(Some((p, alvo.clone()))))
             .into()
-        });
+        };
         let titulo = text(
             self.arvore
                 .raiz
@@ -2859,7 +2864,8 @@ impl Code {
             .style(campo(COR_PAINEL()));
         // Com o filtro, a lista vira os arquivos de todas as pastas cujo nome contém o texto.
         let lista: Element<Msg> = if self.filtro.trim().is_empty() {
-            column(linhas).width(Length::FILL).into()
+            // Só as linhas à vista são montadas: pasta com milhares de arquivos não pesa na digitação.
+            pelicano::widget::virtual_list(quantas, ALTURA_ARVORE, linha).into()
         } else {
             let itens: Vec<Element<Msg>> = self
                 .filtrados()
@@ -3356,7 +3362,6 @@ impl Code {
 
     /// Diferença contra o último commit, em linha (como o modo inline do VS Code).
     fn diff_view<'a>(&'a self, d: &'a paineis::Diff) -> Element<'a, Msg> {
-        const MAX: usize = 5000;
         // Lado a lado precisa de espaço: em editor estreito volta para a vista em linha. Com o
         // Git e o agente abertos o editor tem uns 560 px; 900 (o do desenho) nunca daria lado a lado.
         let lado = !self.config.diff_em_linha && self.largura_editor() >= 500.0;
@@ -3412,11 +3417,9 @@ impl Code {
             .width(44.0)
             .align_x(Align::End)
         };
-        let mut lista = column![].width(Length::FILL);
-        if lado {
-            lista = self.diff_lado_a_lado(d, MAX);
-        }
-        for l in d.linhas.iter().take(if lado { 0 } else { MAX }) {
+        // Só as linhas à vista são montadas: diferença de milhares de linhas não trava a janela.
+        let em_linha = move |i: usize| -> Element<'a, Msg> {
+            let l = &d.linhas[i];
             let (fundo_linha, sinal, cor_sinal) = match l.tipo {
                 '+' => (VERDE.alpha(0.16), "+", VERDE),
                 '-' => (COR_ERRO().alpha(0.16), "−", COR_ERRO()),
@@ -3441,26 +3444,25 @@ impl Code {
                     .no_wrap()
                     .into()
             };
-            lista = lista.push(
-                container(
-                    row![
-                        numero(l.antes),
-                        numero(l.depois),
-                        container(text(sinal).size(TAMANHO_FONTE).font(MONO).color(cor_sinal))
-                            .width(22.0)
-                            .align_x(Align::Center),
-                        corpo
-                    ]
-                    .spacing(6)
-                    .align(Align::Center),
-                )
-                .width(Length::FILL)
-                .height(ALTURA_LINHA)
-                .align_y(Align::Center)
-                .clip(true)
-                .style(move |_| fundo(fundo_linha)),
-            );
-        }
+            container(
+                row![
+                    numero(l.antes),
+                    numero(l.depois),
+                    container(text(sinal).size(TAMANHO_FONTE).font(MONO).color(cor_sinal))
+                        .width(22.0)
+                        .align_x(Align::Center),
+                    corpo
+                ]
+                .spacing(6)
+                .align(Align::Center),
+            )
+            .width(Length::FILL)
+            .height(ALTURA_LINHA)
+            .align_y(Align::Center)
+            .clip(true)
+            .style(move |_| fundo(fundo_linha))
+            .into()
+        };
         let corpo: Element<Msg> = if d.linhas.is_empty() {
             container(
                 text("Sem diferença de texto (arquivo binário ou vazio).")
@@ -3472,17 +3474,12 @@ impl Code {
             .height(Length::FILL)
             .into()
         } else {
-            if d.linhas.len() > MAX {
-                lista = lista.push(
-                    container(
-                        text(format!("Mostrando as primeiras {MAX} linhas da diferença."))
-                            .size(12)
-                            .color(COR_TEXTO_MUTED()),
-                    )
-                    .padding(10),
-                );
-            }
-            rolagem(lista.padding([6, 0]))
+            let lista = if lado {
+                self.diff_lado_a_lado(d)
+            } else {
+                pelicano::widget::virtual_list(d.linhas.len(), ALTURA_LINHA, em_linha)
+            };
+            rolagem(container(lista).padding([6, 0]).width(Length::FILL))
                 .height(Length::FILL)
                 .width(Length::FILL)
                 .into()
@@ -3513,7 +3510,7 @@ impl Code {
     }
 
     /// Antes à esquerda e depois à direita; onde um lado não tem linha, a faixa hachurada.
-    fn diff_lado_a_lado<'a>(&'a self, d: &'a paineis::Diff, max: usize) -> pelicano::Column<'a, Msg> {
+    fn diff_lado_a_lado<'a>(&'a self, d: &'a paineis::Diff) -> pelicano::widget::VirtualList<'a, Msg> {
         let numero = |n: Option<usize>| {
             container(
                 text(n.map_or(String::new(), |n| n.to_string()))
@@ -3524,7 +3521,7 @@ impl Code {
             .width(44.0)
             .align_x(Align::End)
         };
-        let lado = |l: Option<&'a paineis::LinhaDiff>, antes: bool| -> Element<'a, Msg> {
+        let lado = move |l: Option<&'a paineis::LinhaDiff>, antes: bool| -> Element<'a, Msg> {
             let Some(l) = l else {
                 return canvas(Length::FILL, ALTURA_LINHA, |r, area, _| hachura(r, area)).into();
             };
@@ -3548,33 +3545,30 @@ impl Code {
             .style(move |_| fundo(cor))
             .into()
         };
-        let mut lista = column![].width(Length::FILL);
-        for (antes, depois) in paineis::lado_a_lado(&d.linhas).into_iter().take(max) {
+        let pares = paineis::lado_a_lado(&d.linhas);
+        pelicano::widget::virtual_list(pares.len(), ALTURA_LINHA, move |i| {
+            let (antes, depois) = pares[i];
             if let Some(l) = antes.filter(|l| l.tipo == '@') {
-                lista = lista.push(
-                    container(
-                        text(format!("⋯  {}", l.texto))
-                            .size(TAMANHO_FONTE - 1.0)
-                            .font(MONO)
-                            .color(COR_TEXTO_MUTED())
-                            .no_wrap(),
-                    )
-                    .padding([0, 12])
-                    .width(Length::FILL)
-                    .height(ALTURA_LINHA)
-                    .align_y(Align::Center)
-                    .clip(true)
-                    .style(|_| fundo(COR_AZUL_ACENTO().alpha(0.10))),
-                );
-                continue;
+                return container(
+                    text(format!("⋯  {}", l.texto))
+                        .size(TAMANHO_FONTE - 1.0)
+                        .font(MONO)
+                        .color(COR_TEXTO_MUTED())
+                        .no_wrap(),
+                )
+                .padding([0, 12])
+                .width(Length::FILL)
+                .height(ALTURA_LINHA)
+                .align_y(Align::Center)
+                .clip(true)
+                .style(|_| fundo(COR_AZUL_ACENTO().alpha(0.10)))
+                .into();
             }
-            lista = lista.push(
-                row![lado(antes, true), linha_vertical(), lado(depois, false)]
-                    .width(Length::FILL)
-                    .height(ALTURA_LINHA),
-            );
-        }
-        lista
+            row![lado(antes, true), linha_vertical(), lado(depois, false)]
+                .width(Length::FILL)
+                .height(ALTURA_LINHA)
+                .into()
+        })
     }
 
     /// Os agentes que dá para escolher: o Claude Code sempre (é o padrão), os outros se instalados.
@@ -4783,6 +4777,105 @@ mod testes {
         assert_eq!(code.chat.pedido.text().trim_end(), "rascunho do segundo");
         assert!(!code.outros_chats[0].ocupado);
         assert!(!code.outros_chats[0].ligado);
+    }
+
+    /// Tempos do dia a dia com conversa, arquivo e árvore pequenos e grandes:
+    /// `cargo test --release medir_tempos -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "medição: rode à mão"]
+    fn medir_tempos() {
+        use super::*;
+        use std::time::Instant;
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+        let pasta = std::env::temp_dir().join(format!("feathercode-medir-{}", std::process::id()));
+        std::fs::create_dir_all(&pasta).unwrap();
+        let resposta = "## O que mudou\n\nTroquei `src/main.rs:42` e **dois** pontos:\n\n- primeiro item com [link](https://exemplo.dev)\n- segundo item, um pouco mais comprido que o primeiro\n\n```rust\nfn soma(a: i32, b: i32) -> i32 {\n    a + b\n}\n```\n\nUm parágrafo de fecho com umas vinte palavras, para o texto quebrar em mais de uma linha dentro do painel do agente.";
+        for (nome, turnos, linhas, arquivos) in [("pequeno", 3, 200, 20), ("conversa longa", 200, 200, 20), ("arquivo grande", 3, 50_000, 20), ("árvore grande", 3, 200, 3000)] {
+            let raiz = pasta.join(nome);
+            std::fs::create_dir_all(&raiz).unwrap();
+            for i in 0..arquivos {
+                std::fs::write(raiz.join(format!("arquivo_{i}.rs")), "").unwrap();
+            }
+            let (mut code, _) = Code::novo(config::Config::ler());
+            let _ = code.abrir_pasta(raiz.clone());
+            code.inicio = false;
+            let texto: String = (0..linhas).map(|i| format!("    let valor_{i} = calcular(entrada, {i}); // linha\n")).collect();
+            let arq = raiz.join("arquivo_0.rs");
+            std::fs::write(&arq, &texto).unwrap();
+            code.abas = vec![Aba::nova(arq, &texto)];
+            code.ativa = 0;
+            for i in 0..turnos {
+                code.chat.itens.push(Item::Eu(format!("Pedido número {i}")));
+                code.sinal(Sinal::Item(Item::Texto(resposta.into())));
+            }
+            let mut desenho = pelicano::Renderer::new();
+            let mut medir = |code: &mut Code, o_que: &str, vezes: usize, f: &mut dyn FnMut(&mut Code)| {
+                let (mut so, mut com) = (Vec::new(), Vec::new());
+                for _ in 0..vezes {
+                    let t = Instant::now();
+                    f(code);
+                    so.push(ms(t));
+                    let _ = pelicano::capture(&code.view(), Size::new(1400.0, 850.0), 1.0, &pelicano::App::theme(&*code), &mut desenho, None);
+                    com.push(ms(t));
+                }
+                so.sort_by(f64::total_cmp);
+                com.sort_by(f64::total_cmp);
+                println!("{nome}: {o_que}: {:.2} ms (com o desenho {:.1} ms)", so[vezes / 2], com[vezes / 2]);
+            };
+            if let Ok(d) = std::env::var("FEATHERCODE_FOTOS") {
+                let f = pelicano::capture(&code.view(), Size::new(1400.0, 850.0), 1.0, &pelicano::App::theme(&code), &mut pelicano::Renderer::new(), None);
+                std::fs::write(format!("{d}/{nome}.png"), f).unwrap();
+            }
+            medir(&mut code, "primeiro quadro", 1, &mut |_| {});
+            medir(&mut code, "parado", 9, &mut |_| {});
+            medir(&mut code, "tecla no editor", 9, &mut |c| {
+                c.abas[0].conteudo.insert("v");
+                let _ = c.update(Msg::Editou);
+            });
+            medir(&mut code, "salvar", 5, &mut |c| {
+                c.abas[0].conteudo.insert("x");
+                assert!(c.salvar_abas(false).is_empty());
+            });
+            medir(&mut code, "resultado do agente", 5, &mut |c| c.sinal(Sinal::Resultado { id: "x".into(), erro: false }));
+        }
+        let (mut code, _) = Code::novo(config::Config::ler());
+        let _ = code.abrir_pasta(pasta.join("pequeno"));
+        let _ = code.update(Msg::Tamanho(Size::new(1400.0, 850.0)));
+        let mut desenho = pelicano::Renderer::new();
+        let mut foto = |code: &Code, nome: &str| {
+            let mut tempos: Vec<f64> = (0..7)
+                .map(|i| {
+                    let t = Instant::now();
+                    let f = pelicano::capture(&code.view(), Size::new(1400.0, 850.0), 1.0, &pelicano::App::theme(code), &mut desenho, None);
+                    let gasto = ms(t);
+                    if let (0, Ok(d)) = (i, std::env::var("FEATHERCODE_FOTOS")) {
+                        std::fs::write(format!("{d}/{nome}.png"), f).unwrap();
+                    }
+                    gasto
+                })
+                .collect();
+            tempos.sort_by(f64::total_cmp);
+            println!("{nome}: {:.1} ms", tempos[3]);
+        };
+        let linhas = (0..5000)
+            .map(|i| paineis::LinhaDiff {
+                tipo: match i % 10 { 0 => '@', 3 | 4 => '-', 5 => '+', _ => ' ' },
+                antes: (i % 10 != 5).then_some(i),
+                depois: (!matches!(i % 10, 3 | 4)).then_some(i),
+                texto: format!("    let valor_{i} = calcular(entrada, {i});"),
+            })
+            .collect();
+        code.diff = Some(paineis::Diff { caminho: code.arvore.raiz.join("arquivo_0.rs"), commit: None, linhas });
+        for (nome, em_linha) in [("diff em linha", true), ("diff lado a lado", false)] {
+            code.config.diff_em_linha = em_linha;
+            foto(&code, nome);
+        }
+        code.diff = None;
+        code.lado = Some(Lado::Git);
+        let mudancas = (0..2000).map(|i| ("U".to_string(), code.arvore.raiz.join(format!("novo_{i}.rs")))).collect();
+        code.git = Some(Ok(paineis::EstadoGit { preparadas: vec![], mudancas, grafo: vec![] }));
+        foto(&code, "git com 2000 mudanças");
+        std::fs::remove_dir_all(pasta).unwrap();
     }
 
     #[test]

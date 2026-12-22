@@ -45,6 +45,7 @@ Autocomplete (`completar.rs`): after each edit (`on_change` → `Msg::Editou`) t
 Messages that arrive on their own (git, diff, check, autosave tick…) are in the list at the top of `update` that does not close the open menu.
 
 Editor safety, all in `main.rs`:
+- Long lists (file tree, both diff views) go through `pelicano::widget::virtual_list`: only visible rows are built, so every row needs a fixed height (`ALTURA_ARVORE`, `ALTURA_LINHA`). A `column` of 5000 diff rows took 0.8 s per frame. Timings: `cargo test --release medir_tempos -- --ignored --nocapture` (set `XDG_CONFIG_HOME`/`XDG_DATA_HOME`; `FEATHERCODE_FOTOS=<dir>` also saves the frames).
 - `Aba::disco` is a hash of the text on disk at the last read or save. `recarregar_abas` (after each agent tool result and turn) reloads clean tabs that changed on disk, and marks dirty ones `conflito`: a yellow strip above the editor offers "Ver diferença" (`paineis::diff_textos`, `git diff --no-index`), "Ficar com a minha" and "Usar a do disco". Autosave skips tabs in conflict.
 - Closing a dirty tab or the window asks first (`Confirmar`, the suite `feather_ui::dialogo::Dialogo`). The window runs with `close_on_request: false`, so the X arrives as `Event::CloseRequested` → `Msg::Fechar`.
 - The active tab's underline is the `Sublinhado` widget, not a `stack`: in a `stack`, a `Length::FILL` layer takes the whole bar, and the first tab hid the other tabs and the Run button.
