@@ -3250,6 +3250,14 @@ impl Code {
         } else {
             COR_PAINEL()
         });
+        // Editor estreito: o campo encolhe; na tira de um editor dividido saem também a contagem e o Aa.
+        let largura = self.largura_editor() * match (self.dividido, self.foco == 1) {
+            (false, _) => 1.0,
+            (true, false) => self.fracao_divisao,
+            (true, true) => 1.0 - self.fracao_divisao,
+        };
+        let tira = largura < 300.0;
+        let campo_largo = (largura - if tira { 130.0 } else { 230.0 }).clamp(60.0, 200.0);
         let dica = com_dica;
         let fechar = dica(botao_icone("x", Msg::FecharBarra), "Fechar (Esc)");
         let corpo: Element<Msg> = if b.linha {
@@ -3304,15 +3312,17 @@ impl Code {
                     .on_submit(Msg::Proxima)
                     .size(12)
                     .padding([4, 8])
-                    .width(200.0)
+                    .width(campo_largo)
                     .style(estilo),
-                maiusculas,
+            ]
+            .push_maybe((!tira).then_some(maiusculas))
+            .push_maybe((!tira).then(|| {
                 container(text(contagem).size(11).color(COR_TEXTO_MUTED()))
                     .width(46.0)
-                    .align_x(Align::Center),
-                dica(botao_icone("arrow-down", Msg::Proxima), "Próximo (Enter)"),
-                fechar,
-            ]
+                    .align_x(Align::Center)
+            }))
+            .push(dica(botao_icone("arrow-down", Msg::Proxima), "Próximo (Enter)"))
+            .push(fechar)
             .spacing(4)
             .align(Align::Center)]
             .spacing(4);
@@ -3325,7 +3335,7 @@ impl Code {
                             .on_submit(Msg::TrocarUma)
                             .size(12)
                             .padding([4, 8])
-                            .width(200.0)
+                            .width(campo_largo)
                             .style(campo(COR_PAINEL())),
                         dica(botao_icone("arrow-forward-up", Msg::TrocarUma), "Substituir (Enter)"),
                         dica(botao_icone("checks", Msg::TrocarTodas), "Substituir todos"),
@@ -3504,7 +3514,7 @@ impl Code {
             w -= self.largura_lado() + VAO;
         }
         if self.agente_aberto {
-            w -= self.largura_agente + VAO;
+            w -= self.larguras().1 + VAO;
         }
         w
     }
@@ -3617,8 +3627,8 @@ impl Code {
             .unwrap_or_else(|| "Nova conversa".into());
         let topo = container(
             row![
-                text(titulo).size(13).font(NEGRITO).ellipsis(),
-                horizontal_space(),
+                // Ocupa o que sobra: um título comprido termina em "…" em vez de empurrar os botões para fora.
+                text(titulo).size(13).font(NEGRITO).ellipsis().width(Length::FILL),
                 // O histórico lê as sessões gravadas pelo Claude Code; os outros guardam do jeito deles.
                 if self.chat.provedor == agente::Provedor::Claude {
                     botao_icone("history", Msg::Historico)
@@ -3824,7 +3834,7 @@ impl Code {
         .spacing(4)
         .align(Align::Center);
         // Painel estreito (arrastado): os seletores sobem para uma linha própria, senão cobrem o botão.
-        let rodape: Element<Msg> = if self.largura_agente >= LARGURA_AGENTE {
+        let rodape: Element<Msg> = if self.larguras().1 >= LARGURA_AGENTE {
             row![self.bolinha(), clipe, agente, modo, horizontal_space(), fim]
                 .spacing(4)
                 .align(Align::Center)
@@ -3884,7 +3894,7 @@ impl Code {
                 })
                 .width(Length::FILL),
         ])
-        .width(self.largura_agente)
+        .width(self.larguras().1)
         .height(Length::FILL)
         .style(|_| fundo(COR_PAINEL_FAIXA()))
         .into()
@@ -5054,5 +5064,65 @@ mod testes {
         let _ = code.update(Msg::AbrirPrimeiro);
         assert_eq!(code.abas[0].caminho, pasta.join("zeta.rs"));
         std::fs::remove_dir_all(pasta).unwrap();
+    }
+    /// Na janela mínima nada sai pelos lados nem embaixo (o que rola fica de fora). `FEATHERCODE_FOTOS=<pasta>` grava as telas.
+    #[test]
+    fn telas_cabem_na_janela_minima() {
+        use super::*;
+        let tam = Size::new(960.0, 560.0);
+        let raiz = std::env::temp_dir().join(format!("feathercode-minima-{}", std::process::id()));
+        std::fs::create_dir_all(&raiz).unwrap();
+        std::fs::write(raiz.join("principal.rs"), "fn main() {}\n").unwrap();
+        let mut telas: Vec<(String, Box<dyn Fn(&mut Code)>)> = vec![
+            ("trabalho".into(), Box::new(|_| {})),
+            ("inicio".into(), Box::new(|c| c.inicio = true)),
+            ("conversa".into(), Box::new(|c| { c.chat.itens = agente::exemplo(); c.chat.uso = (Some(0.43), Some(0.63)); c.chat.contexto = (420_000, 1_000_000); c.chat.info.modelo = "claude-opus-5-5[1m]".into(); })),
+            ("historico".into(), Box::new(|c| c.chat.historico = Some(Vec::new()))),
+            ("git".into(), Box::new(|c| c.lado = Some(Lado::Git))),
+            ("buscar".into(), Box::new(|c| c.lado = Some(Lado::Buscar))),
+            ("substituir".into(), Box::new(|c| { let _ = c.update(Msg::AbrirBarra(false, true)); })),
+            ("linha".into(), Box::new(|c| { let _ = c.update(Msg::AbrirBarra(true, false)); })),
+            ("dividido".into(), Box::new(|c| { let _ = c.update(Msg::Dividir); })),
+            ("dividido-substituir".into(), Box::new(|c| { let _ = c.update(Msg::Dividir); let _ = c.update(Msg::AbrirBarra(false, true)); })),
+            ("fechar".into(), Box::new(|c| c.confirmar = Some(Confirmar::FecharAba(0)))),
+            ("sair".into(), Box::new(|c| c.confirmar = Some(Confirmar::Sair))),
+            ("nome".into(), Box::new(|c| c.pedir_nome = Some((PedirNome::NovoArquivo(c.arvore.raiz.clone()), String::new())))),
+            ("opiniao".into(), Box::new(|c| c.opiniao = Some(nova_opiniao()))),
+            ("contexto-arvore".into(), Box::new(|c| c.contexto = Some((Point::new(200.0, 500.0), Alvo::Arvore(c.arvore.raiz.join("principal.rs"), false))))),
+            ("contexto-editor".into(), Box::new(|c| c.contexto = Some((Point::new(900.0, 500.0), Alvo::Editor)))),
+            ("contexto-commit".into(), Box::new(|c| { c.lado = Some(Lado::Git); c.contexto = Some((Point::new(paineis::LARGURA_TRILHO + 150.0, 140.0), Alvo::Commit)); })),
+        ];
+        for i in 0..paineis::MENUS.len() {
+            telas.push((format!("menu-{i}"), Box::new(move |c| c.menu = Some(i))));
+        }
+        for i in 0..7 {
+            telas.push((format!("config-{i}"), Box::new(move |c| c.configuracoes = Some(i))));
+        }
+        let mut fora = Vec::new();
+        for (nome, abrir) in &telas {
+            let (mut code, _) = Code::novo(config::Config::ler());
+            let _ = code.abrir_pasta(raiz.clone());
+            code.inicio = false;
+            let _ = code.update(Msg::Tamanho(tam));
+            code.abas = vec![Aba::nova(raiz.join("principal.rs"), "fn main() {}\n")];
+            abrir(&mut code);
+            if code.largura_editor() < 315.0 {
+                fora.push(format!("{nome}: o editor ficou com {}", code.largura_editor()));
+            }
+            let (tela, tema, estados, mut r) = (code.view(), pelicano::App::theme(&code), pelicano::States::default(), pelicano::Renderer::new());
+            r.begin(tam, 1.0, tema.background);
+            let no = pelicano::layout(&tela, tam, &mut r, &estados, &tema);
+            for (_, no) in &pelicano::access_tree(&tela, &no, &mut r, &estados, &tema, "").nodes {
+                let (Some(rotulo), Some(b)) = (no.label(), no.bounds()) else { continue };
+                if b.x0 < -1.0 || b.y0 < -1.0 || b.x1 > f64::from(tam.width) + 1.0 || b.y1 > f64::from(tam.height) + 1.0 {
+                    fora.push(format!("{nome}: {rotulo:?} em {b:?}"));
+                }
+            }
+            if let Ok(d) = std::env::var("FEATHERCODE_FOTOS") {
+                std::fs::write(format!("{d}/minima-{nome}.png"), pelicano::capture(&tela, tam, 1.0, &tema, &mut pelicano::Renderer::new(), None)).unwrap();
+            }
+        }
+        std::fs::remove_dir_all(raiz).unwrap();
+        assert!(fora.is_empty(), "{}", fora.join("\n"));
     }
 }

@@ -4,6 +4,8 @@ use crate::*;
 use pelicano::{column, row, stack};
 
 pub const LARGURA_TRILHO: f32 = 44.0;
+/// O que os painéis tentam deixar para o editor.
+const EDITOR_MINIMO: f32 = 380.0;
 const MAX_ACHADOS: usize = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -655,12 +657,24 @@ impl Code {
     /// O painel ao lado do trilho, conforme o botão escolhido.
     /// O Git é mais largo: as mensagens dos commits precisam de espaço. Depois de arrastar, vale a escolhida.
     pub(crate) fn largura_lado(&self) -> f32 {
-        match (self.lado, self.largura_lado) {
+        self.larguras().0
+    }
+
+    /// (painel do lado, agente). Em janela estreita os dois cedem, o agente primeiro, para o editor não virar uma tira.
+    pub(crate) fn larguras(&self) -> (f32, f32) {
+        let lado = match (self.lado, self.largura_lado) {
             (None, _) => 0.0,
             (Some(_), Some(l)) => l,
             (Some(Lado::Git), None) => 360.0,
             (Some(_), None) => LARGURA_ARVORE,
-        }
+        };
+        let vaos = VAO * (1.0 + f32::from(u8::from(self.lado.is_some())) + f32::from(u8::from(self.agente_aberto)));
+        let agente = if self.agente_aberto { self.largura_agente } else { 0.0 };
+        let falta = (EDITOR_MINIMO - (self.tamanho.width - LARGURA_TRILHO - vaos - lado - agente)).max(0.0);
+        let do_agente = falta.min((agente - 280.0).max(0.0));
+        let menor_lado = if self.lado == Some(Lado::Git) { 260.0 } else { 200.0 };
+        let do_lado = (falta - do_agente).min((lado - menor_lado).max(0.0));
+        (lado - do_lado, agente - do_agente)
     }
 
     pub(crate) fn lado_view(&self) -> Option<Element<'_, Msg>> {
@@ -771,7 +785,7 @@ impl Code {
         .size(12)
         .color(COR_TEXTO_MUTED());
         let corpo: Element<Msg> = match &self.git {
-            None => text("Lendo…").size(12).color(COR_TEXTO_MUTED()).into(),
+            None => container(text("Lendo…").size(12).color(COR_TEXTO_MUTED())).padding([0, 12]).into(),
             Some(Err(e)) => container(text(e.as_str()).size(12).color(COR_ERRO()))
                 .padding([0, 12])
                 .into(),
@@ -1102,6 +1116,7 @@ impl Code {
         Some(menu_flutuante(
             self.itens_menu(i),
             Point::new(x, cromo::BARRA_ALTURA),
+            self.tamanho.height,
             Msg::Menu(None),
         ))
     }
@@ -1119,7 +1134,7 @@ impl Code {
         let altura = itens.len() as f32 * 28.0 + 24.0;
         let x = p.x.min(self.tamanho.width - LARGURA_MENU - 8.0).max(0.0);
         let y = p.y.min(self.tamanho.height - altura - 8.0).max(0.0);
-        Some(menu_flutuante(itens, Point::new(x, y), Msg::MenuContexto(None)))
+        Some(menu_flutuante(itens, Point::new(x, y), self.tamanho.height, Msg::MenuContexto(None)))
     }
 
     fn itens_editor(&self) -> Option<Vec<Item>> {
@@ -1213,7 +1228,8 @@ const LARGURA_MENU: f32 = 250.0;
 /// Caixa de menu por cima da janela, com o canto de cima à esquerda em `canto`; clicar fora manda `fechar`.
 /// Atalho começando com § abre uma seção: com título, ou só o traço se o título for vazio.
 /// `§título|atalho` abre a seção e ainda mostra o atalho do item.
-fn menu_flutuante<'a>(itens: Vec<Item>, canto: Point, fechar: Msg) -> Element<'a, Msg> {
+/// `altura` é a da janela: o menu que não cabe rola.
+fn menu_flutuante<'a>(itens: Vec<Item>, canto: Point, altura: f32, fechar: Msg) -> Element<'a, Msg> {
     let mut lista = column![].spacing(1).width(Length::FILL);
     let mut primeiro = true;
     for (rotulo, atalho, msg, marcado) in itens {
@@ -1256,6 +1272,7 @@ fn menu_flutuante<'a>(itens: Vec<Item>, canto: Point, fechar: Msg) -> Element<'a
             .style(|_, s| item_lista(false, s, 5.0)),
         );
     }
+    let lista = rolagem(lista).height(Length::Shrink).max_height((altura - canto.y - 16.0).max(80.0));
     let caixa = container(lista).width(LARGURA_MENU).padding(4).style(|_| {
         fundo(COR_PAINEL())
             .border(Border::rounded(8.0).color(COR_BORDA(), 1.0))
