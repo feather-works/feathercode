@@ -121,7 +121,7 @@ impl Aba {
         }
         // Mudou no disco desde a última leitura (git checkout no terminal, outro editor): não passa
         // por cima calado. A faixa amarela deixa escolher; "Ficar com a minha" libera o próximo salvar.
-        if let Ok(d) = std::fs::read_to_string(&self.caminho) {
+        if let Ok(d) = ler_do_disco(&self.caminho) {
             if marca_texto(&d) != self.disco && d.trim_end() != texto.trim_end() {
                 self.conflito = true;
                 return Err(std::io::Error::other("o arquivo mudou no disco; escolha na faixa amarela"));
@@ -150,6 +150,11 @@ impl Aba {
     }
 }
 
+/// O texto do disco só para comparar: arquivo que virou Latin-1 ou binário também conta como mudado.
+fn ler_do_disco(p: &Path) -> std::io::Result<String> {
+    std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
 /// Grava num arquivo ao lado e troca de uma vez: queda de energia ou disco cheio no meio não deixa
 /// o arquivo pela metade. Link simbólico grava no alvo; as permissões (script executável) ficam.
 fn gravar_inteiro(caminho: &Path, texto: &str) -> std::io::Result<()> {
@@ -157,8 +162,13 @@ fn gravar_inteiro(caminho: &Path, texto: &str) -> std::io::Result<()> {
     let alvo = std::fs::canonicalize(caminho).unwrap_or_else(|_| caminho.to_path_buf());
     let nome = alvo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let temp = alvo.with_file_name(format!(".{nome}.feathercode-salvando"));
+    // Pasta sem permissão de escrita com o arquivo gravável: não há onde pôr o de lado, grava direto nele.
+    let novo = match std::fs::File::create(&temp) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && alvo.exists() => return std::fs::write(&alvo, texto),
+        r => r?,
+    };
     let gravar = || -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&temp)?;
+        let mut f = novo;
         f.write_all(texto.as_bytes())?;
         f.sync_all()?;
         if let Ok(m) = std::fs::metadata(&alvo) {
@@ -870,8 +880,13 @@ impl Code {
             Some(a) => a.parent().map(PathBuf::from),
             None => pedida,
         };
+        let mut reabrir = Vec::new();
         if let Some(p) = &pedida {
             config.usar_pasta(p.clone());
+            // Só a pasta, sem arquivo pedido: as abas da última vez voltam, como ao abrir pela janela.
+            if arquivo_pedido.is_none() {
+                reabrir = config.pastas.first().map(|r| r.abas.clone()).unwrap_or_default();
+            }
         }
         let inicio = pedida.is_none();
         let pasta = pedida
@@ -1040,7 +1055,8 @@ impl Code {
         } else {
             Task::none()
         };
-        (code, Task::batch([inicio::conferir_claude(), git, capturar]))
+        let reabrir = Task::batch(reabrir.into_iter().filter(|a| a.is_file()).map(|a| Task::done(Msg::ReabrirArquivo(a))));
+        (code, Task::batch([inicio::conferir_claude(), git, capturar, reabrir]))
     }
 
     fn subscription(&self) -> Subscription<Msg> {
@@ -1611,8 +1627,9 @@ impl Code {
                 let Some(aba) = self.abas.get_mut(self.ativa) else {
                     return Task::none();
                 };
-                match std::fs::read_to_string(&aba.caminho) {
-                    Ok(t) if matches!(msg, Msg::UsarDisco) => aba.recarregar(&t),
+                let usar = matches!(msg, Msg::UsarDisco);
+                match if usar { ler_para_editar(&aba.caminho) } else { ler_do_disco(&aba.caminho) } {
+                    Ok(t) if usar => aba.recarregar(&t),
                     // A do disco fica para trás: o próximo Salvar grava a minha por cima.
                     Ok(t) => {
                         aba.disco = marca_texto(&t);
@@ -4942,6 +4959,30 @@ mod testes {
             code.aplicar_nome(&PedirNome::NovoArquivo(pasta.clone()), "sub/c.rs"),
             Ok(Some(pasta.join("sub/c.rs")))
         );
+        std::fs::remove_dir_all(&pasta).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn salva_em_pasta_so_de_leitura_e_nao_passa_por_cima_de_latin1() {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+        let pasta = std::env::temp_dir().join(format!("feathercode-so-leitura-t-{}", std::process::id()));
+        std::fs::create_dir_all(&pasta).unwrap();
+        let a = pasta.join("a.txt");
+        std::fs::write(&a, "um").unwrap();
+        let mut aba = Aba::nova(a.clone(), "um");
+        aba.conteudo.insert("dois ");
+        std::fs::set_permissions(&pasta, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let salvou = aba.salvar();
+        std::fs::set_permissions(&pasta, std::fs::Permissions::from_mode(0o755)).unwrap();
+        salvou.unwrap();
+        assert!(std::fs::read_to_string(&a).unwrap().contains("dois"));
+        // Outro programa regravou em Latin-1: não passa por cima calado.
+        std::fs::write(&a, b"caf\xe9").unwrap();
+        aba.conteudo.insert("x");
+        assert!(aba.salvar().is_err() && aba.conflito);
+        assert_eq!(std::fs::read(&a).unwrap(), b"caf\xe9");
         std::fs::remove_dir_all(&pasta).unwrap();
     }
 
