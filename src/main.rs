@@ -160,6 +160,13 @@ fn ler_do_disco(p: &Path) -> std::io::Result<String> {
 fn gravar_inteiro(caminho: &Path, texto: &str) -> std::io::Result<()> {
     use std::io::Write;
     let alvo = std::fs::canonicalize(caminho).unwrap_or_else(|_| caminho.to_path_buf());
+    // Trocar o arquivo passaria por cima do "só leitura" dele: abrir para escrita (sem mexer no conteúdo) diz se pode.
+    if alvo.exists() {
+        std::fs::OpenOptions::new().write(true).open(&alvo).map_err(|e| match e.kind() {
+            std::io::ErrorKind::PermissionDenied => std::io::Error::other("o arquivo é só leitura (sem permissão de escrita)"),
+            _ => e,
+        })?;
+    }
     let nome = alvo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let temp = alvo.with_file_name(format!(".{nome}.feathercode-salvando"));
     // Pasta sem permissão de escrita com o arquivo gravável: não há onde pôr o de lado, grava direto nele.
@@ -4978,6 +4985,12 @@ mod testes {
         std::fs::set_permissions(&pasta, std::fs::Permissions::from_mode(0o755)).unwrap();
         salvou.unwrap();
         assert!(std::fs::read_to_string(&a).unwrap().contains("dois"));
+        // Arquivo só leitura: recusa, e o texto continua na aba.
+        std::fs::write(&a, "fixo").unwrap();
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o444)).unwrap();
+        assert!(gravar_inteiro(&a, "por cima").is_err());
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "fixo");
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o644)).unwrap();
         // Outro programa regravou em Latin-1: não passa por cima calado.
         std::fs::write(&a, b"caf\xe9").unwrap();
         aba.conteudo.insert("x");
